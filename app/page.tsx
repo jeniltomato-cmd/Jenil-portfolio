@@ -7,7 +7,6 @@ import {
   Play,
   Box,
   Lightbulb,
-  Zap,
   Glasses,
   Sun,
   Moon,
@@ -17,6 +16,7 @@ import {
   Shapes,
   Atom,
   BrainCircuit,
+  Dices,
   Map,
   Code2,
 } from "lucide-react";
@@ -908,13 +908,14 @@ export default function Portfolio(): JSX.Element {
         "https://res.cloudinary.com/dxgvsng4h/image/upload/v1763448945/ChatGPT_Image_Nov_18_2025_12_22_21_PM_rl2zkd.png",
     },
     {
-      name: "Physics Systems",
-      year: "2023",
-      icon: <Zap className="w-10 h-10" />,
-      desc: "Advanced physics implementations and simulations",
-      link: null,
-      platform: "Unity",
-      image: null,
+      name: "Ludo Master King 2026",
+      year: "2026",
+      icon: <Dices className="w-10 h-10" />,
+      desc: "A competitive Ludo experience built around double-color dice logic, adding a fresh strategic twist to every roll.",
+      link: "https://play.unity.com/en/games/14265f37-f547-4296-b5de-5c5b2f875643/ludo-master-king",
+      platform: "Unity Play",
+      image:
+        "https://play.unity.com/api/v1/files/file/74db6ad9-ce87-40ff-865f-8892537b1925/content",
     },
     {
       name: "AI Combat Mechanics",

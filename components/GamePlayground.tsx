@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useRef, JSX } from "react";
+import React, { useState, useEffect, useRef, useCallback, JSX } from "react";
 import { RotateCcw, Play, Sparkles, Crosshair, Trophy } from "lucide-react";
 
 interface GamePlaygroundProps {
@@ -14,6 +14,38 @@ interface OrbitLevel {
   goal: { x: number; y: number; r: number };
   wells: { x: number; y: number; mass: number; r: number }[];
   obstacles: { x: number; y: number; w: number; h: number; vy?: number; range?: number }[];
+}
+
+interface SentinelSeeker {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  speed: number;
+  collisionCooldown: number;
+}
+
+interface LeaderboardEntry {
+  player_name: string;
+  score: number;
+  played_at: string;
+}
+
+const SENTINEL_BEST_SCORE_KEY = "jenil_sentinel_best_v2";
+
+function getSentinelEdgeSpawn(
+  width: number,
+  height: number,
+  edge = Math.floor(Math.random() * 4)
+): { x: number; y: number } {
+  const inset = 22;
+  const randomX = inset + Math.random() * Math.max(1, width - inset * 2);
+  const randomY = inset + Math.random() * Math.max(1, height - inset * 2);
+
+  if (edge === 0) return { x: inset, y: randomY };
+  if (edge === 1) return { x: width - inset, y: randomY };
+  if (edge === 2) return { x: randomX, y: inset };
+  return { x: randomX, y: height - inset };
 }
 
 const ORBIT_LEVELS: OrbitLevel[] = [
@@ -495,10 +527,18 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
   const [running, setRunning] = useState(false);
   const [gameOver, setGameOver] = useState(false);
   const [finalScore, setFinalScore] = useState(0);
+  const [isNamePromptOpen, setIsNamePromptOpen] = useState(false);
+  const [playerNameInput, setPlayerNameInput] = useState("");
+  const [nameError, setNameError] = useState("");
+  const [activePlayerName, setActivePlayerName] = useState("");
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardStatus, setLeaderboardStatus] = useState<
+    "loading" | "ready" | "offline"
+  >("loading");
   const [bestScore, setBestScore] = useState(() => {
     if (typeof window === "undefined") return 0;
     try {
-      return Number(localStorage.getItem("jenil_sentinel_best")) || 0;
+      return Number(localStorage.getItem(SENTINEL_BEST_SCORE_KEY)) || 0;
     } catch {
       return 0;
     }
@@ -507,9 +547,10 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
   const gameRef = useRef({
     player: { x: 150, y: 150, tx: 150, ty: 150, vx: 0, vy: 0, dashCd: 0 },
     trail: [] as { x: number; y: number }[],
-    seekers: [] as { x: number; y: number; vx: number; vy: number; speed: number }[],
+    seekers: [] as SentinelSeeker[],
     sparks: [] as { x: number; y: number; vx: number; vy: number; alpha: number; color: string }[],
     popups: [] as { x: number; y: number; text: string; alpha: number }[],
+    playerName: "",
     timeAcc: 0,
     spawnAcc: 0,
     score: 0,
@@ -517,7 +558,49 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
     gameOver: false,
   });
 
-  const startGame = () => {
+  const loadLeaderboard = useCallback(async () => {
+    setLeaderboardStatus("loading");
+    try {
+      const response = await fetch("/api/sentinel-leaderboard", {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error("Leaderboard unavailable");
+      const entries = (await response.json()) as LeaderboardEntry[];
+      setLeaderboard(entries);
+      setLeaderboardStatus("ready");
+    } catch {
+      setLeaderboardStatus("offline");
+    }
+  }, []);
+
+  const submitScore = useCallback(
+    async (playerName: string, score: number) => {
+      try {
+        const response = await fetch("/api/sentinel-leaderboard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ playerName, score }),
+        });
+        if (!response.ok) throw new Error("Could not save score");
+        await loadLeaderboard();
+      } catch {
+        setLeaderboardStatus("offline");
+      }
+    },
+    [loadLeaderboard]
+  );
+
+  useEffect(() => {
+    void loadLeaderboard();
+  }, [loadLeaderboard]);
+
+  const openNamePrompt = () => {
+    setPlayerNameInput("");
+    setNameError("");
+    setIsNamePromptOpen(true);
+  };
+
+  const startGame = (playerName: string) => {
     const canvas = canvasRef.current;
     const w = canvas ? canvas.clientWidth : 400;
     const h = canvas ? canvas.clientHeight : 300;
@@ -525,11 +608,12 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
       player: { x: w / 2, y: h / 2, tx: w / 2, ty: h / 2, vx: 0, vy: 0, dashCd: 0 },
       trail: [],
       seekers: [
-        { x: 24, y: 24, vx: 0, vy: 0, speed: 2.2 },
-        { x: w - 24, y: h - 24, vx: 0, vy: 0, speed: 2.3 },
+        { x: 24, y: 24, vx: 0, vy: 0, speed: 2.2, collisionCooldown: 0 },
+        { x: w - 24, y: h - 24, vx: 0, vy: 0, speed: 2.3, collisionCooldown: 0 },
       ],
       sparks: [],
       popups: [],
+      playerName,
       timeAcc: 0,
       spawnAcc: 0,
       score: 0,
@@ -539,6 +623,18 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
     if (scoreDomRef.current) scoreDomRef.current.textContent = "0";
     setGameOver(false);
     setRunning(true);
+  };
+
+  const handleNameSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const playerName = playerNameInput.trim().replace(/\s+/g, " ");
+    if (playerName.length < 2) {
+      setNameError("At least 2 characters ka name likho.");
+      return;
+    }
+    setActivePlayerName(playerName);
+    setIsNamePromptOpen(false);
+    startGame(playerName);
   };
 
   useEffect(() => {
@@ -588,15 +684,13 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
 
         if (g.spawnAcc >= 300 && g.seekers.length < 7) {
           g.spawnAcc = 0;
-          const edge = Math.floor(Math.random() * 4);
-          const sx = edge === 0 ? 16 : edge === 1 ? width - 16 : Math.random() * width;
-          const sy = edge === 2 ? 16 : edge === 3 ? height - 16 : Math.random() * height;
+          const spawn = getSentinelEdgeSpawn(width, height);
           g.seekers.push({
-            x: sx,
-            y: sy,
+            ...spawn,
             vx: 0,
             vy: 0,
             speed: 2.1 + Math.min(1.4, g.seekers.length * 0.18),
+            collisionCooldown: 0,
           });
         }
 
@@ -615,6 +709,9 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
         const steerLerp = 1 - Math.pow(0.93, dt);
         for (let i = 0; i < g.seekers.length; i++) {
           const s = g.seekers[i];
+          if (s.collisionCooldown > 0) {
+            s.collisionCooldown = Math.max(0, s.collisionCooldown - dt);
+          }
           const predictX = Math.max(10, Math.min(width - 10, g.player.x + g.player.vx * 11));
           const predictY = Math.max(10, Math.min(height - 10, g.player.y + g.player.vy * 11));
 
@@ -642,11 +739,14 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
             setFinalScore(g.score);
             setGameOver(true);
             setRunning(false);
+            if (g.playerName) {
+              void submitScore(g.playerName, g.score);
+            }
             setBestScore((prev) => {
               const nextBest = Math.max(prev, g.score);
               if (bestDomRef.current) bestDomRef.current.textContent = String(nextBest);
               try {
-                localStorage.setItem("jenil_sentinel_best", String(nextBest));
+                localStorage.setItem(SENTINEL_BEST_SCORE_KEY, String(nextBest));
               } catch {
                 // ignore
               }
@@ -659,7 +759,11 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
           for (let j = i + 1; j < g.seekers.length; j++) {
             const a = g.seekers[i];
             const b = g.seekers[j];
-            if (Math.hypot(a.x - b.x, a.y - b.y) < 15) {
+            if (
+              a.collisionCooldown <= 0 &&
+              b.collisionCooldown <= 0 &&
+              Math.hypot(a.x - b.x, a.y - b.y) < 15
+            ) {
               g.score += 25;
               if (scoreDomRef.current) scoreDomRef.current.textContent = String(g.score);
               g.popups.push({ x: a.x, y: a.y - 8, text: "+25", alpha: 1 });
@@ -675,10 +779,20 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
                   color: sparkPalette[k % sparkPalette.length],
                 });
               }
-              a.x = 18;
-              a.y = 18;
-              b.x = width - 18;
-              b.y = height - 18;
+              // Give each seeker a different edge and a brief grace period.
+              // Without this, an overlapping pair was reset into the same two
+              // predictable corners and awarded points again every frame.
+              const firstEdge = Math.floor(Math.random() * 4);
+              const aSpawn = getSentinelEdgeSpawn(width, height, firstEdge);
+              const bSpawn = getSentinelEdgeSpawn(width, height, (firstEdge + 2) % 4);
+              Object.assign(a, aSpawn, { vx: 0, vy: 0, collisionCooldown: 42 });
+              Object.assign(b, bSpawn, { vx: 0, vy: 0, collisionCooldown: 42 });
+
+              // A safety cap keeps the canvas responsive even if several pairs
+              // collide during the same frame.
+              if (g.sparks.length > 120) {
+                g.sparks.splice(0, g.sparks.length - 120);
+              }
             }
           }
         }
@@ -754,7 +868,7 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", handleResize);
     };
-  }, [isDarkTheme]);
+  }, [isDarkTheme, submitScore]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!gameRef.current.running) return;
@@ -796,44 +910,138 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
             <Trophy className="w-3 h-3" />
             BEST: <span ref={bestDomRef}>{bestScore}</span>
           </span>
+          {activePlayerName && (
+            <span className="hidden sm:inline-flex px-2.5 py-1 rounded-md bg-sky-500/15 text-sky-500 font-medium">
+              PLAYER: {activePlayerName}
+            </span>
+          )}
         </div>
         <span className="text-[11px] sm:text-xs text-zinc-500">
           Move to dodge · Tap to dash · Crash red orbs (+25)
         </span>
       </div>
 
-      <div
-        className={`relative w-full h-64 sm:h-80 rounded-xl overflow-hidden border-2 touch-none ${
-          isDarkTheme
-            ? "border-rose-500/35 bg-[#1a0f1f]"
-            : "border-rose-500/40 bg-[#fff1f5]"
-        }`}
-      >
-        <canvas
-          ref={canvasRef}
-          onPointerMove={handlePointerMove}
-          onPointerDown={handlePointerDown}
-          className={`w-full h-full block ${running ? "cursor-none" : "cursor-pointer"}`}
-        />
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_12.5rem]">
+        <div
+          className={`relative w-full h-64 sm:h-80 rounded-xl overflow-hidden border-2 touch-none ${
+            isDarkTheme
+              ? "border-rose-500/35 bg-[#1a0f1f]"
+              : "border-rose-500/40 bg-[#fff1f5]"
+          }`}
+        >
+          <canvas
+            ref={canvasRef}
+            onPointerMove={handlePointerMove}
+            onPointerDown={handlePointerDown}
+            className={`w-full h-full block ${running ? "cursor-none" : "cursor-pointer"}`}
+          />
 
-        {(!running || gameOver) && (
-          <div
-            className={`absolute inset-0 flex flex-col items-center justify-center gap-3 backdrop-blur-xs ${
-              isDarkTheme ? "bg-zinc-950/85" : "bg-white/85"
-            }`}
-          >
-            {gameOver && (
-              <div className="text-lg font-semibold">Final Score: {finalScore}</div>
-            )}
-            <button
-              onClick={startGame}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-xs font-mono uppercase tracking-wider bg-rose-500 hover:bg-rose-600 text-white transition-colors cursor-pointer"
+          {(!running || gameOver) && (
+            <div
+              className={`absolute inset-0 flex flex-col items-center justify-center gap-3 backdrop-blur-xs ${
+                isDarkTheme ? "bg-zinc-950/85" : "bg-white/85"
+              }`}
             >
-              <Play className="w-3 h-3" />
-              <span>{gameOver ? "Retry Arena" : "Start Arena"}</span>
-            </button>
+              {gameOver && (
+                <div className="text-lg font-semibold">Final Score: {finalScore}</div>
+              )}
+              <button
+                onClick={openNamePrompt}
+                className="inline-flex items-center gap-2 px-5 py-2 rounded-lg text-xs font-mono uppercase tracking-wider bg-rose-500 hover:bg-rose-600 text-white transition-colors cursor-pointer"
+              >
+                <Play className="w-3 h-3" />
+                <span>{gameOver ? "Retry Arena" : "Start Arena"}</span>
+              </button>
+            </div>
+          )}
+
+          {isNamePromptOpen && (
+            <div className={`absolute inset-0 z-10 flex items-center justify-center p-4 backdrop-blur-sm ${isDarkTheme ? "bg-zinc-950/90" : "bg-white/90"}`}>
+              <form
+                onSubmit={handleNameSubmit}
+                className={`w-full max-w-xs rounded-xl border p-5 space-y-4 shadow-xl ${
+                  isDarkTheme ? "border-zinc-700 bg-zinc-900" : "border-zinc-200 bg-white"
+                }`}
+              >
+                <div>
+                  <p className="text-xs font-mono uppercase tracking-widest text-rose-500">Sentinel Dodge</p>
+                  <h3 className="mt-1 font-display text-lg font-semibold">Enter your player name</h3>
+                  <p className="mt-1 text-xs text-zinc-500">Score top 5 online leaderboard mein save hoga.</p>
+                </div>
+                <div>
+                  <label htmlFor="sentinel-player-name" className="sr-only">Player name</label>
+                  <input
+                    id="sentinel-player-name"
+                    autoFocus
+                    value={playerNameInput}
+                    onChange={(event) => {
+                      setPlayerNameInput(event.target.value.slice(0, 18));
+                      setNameError("");
+                    }}
+                    maxLength={18}
+                    placeholder="e.g. Jenil"
+                    className={`w-full rounded-lg border bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-rose-500 ${
+                      isDarkTheme ? "border-zinc-700 placeholder:text-zinc-600" : "border-zinc-300 placeholder:text-zinc-400"
+                    }`}
+                  />
+                  {nameError && <p className="mt-1.5 text-xs text-rose-500">{nameError}</p>}
+                </div>
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsNamePromptOpen(false)}
+                    className="rounded-lg px-3 py-2 text-xs font-mono text-zinc-500 hover:text-zinc-300 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-lg bg-rose-500 px-4 py-2 text-xs font-mono font-medium text-white hover:bg-rose-600 transition-colors"
+                  >
+                    Play now
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+
+        <aside className={`rounded-xl border p-4 ${isDarkTheme ? "border-zinc-800 bg-zinc-950/40" : "border-zinc-200 bg-white/70"}`}>
+          <div className="flex items-center justify-between gap-2 border-b border-zinc-500/15 pb-3">
+            <div className="flex items-center gap-2">
+              <Trophy className="h-3.5 w-3.5 text-amber-400" />
+              <h3 className="text-xs font-mono font-medium uppercase tracking-wider">Top 5</h3>
+            </div>
+            <span className={`h-1.5 w-1.5 rounded-full ${leaderboardStatus === "ready" ? "bg-emerald-500" : "bg-zinc-500"}`} />
           </div>
-        )}
+
+          <div className="mt-3 space-y-2">
+            {leaderboardStatus === "loading" && (
+              <p className="text-xs text-zinc-500">Loading scores...</p>
+            )}
+            {leaderboardStatus === "offline" && (
+              <p className="text-xs leading-relaxed text-zinc-500">Leaderboard is getting ready. Play score will still count locally.</p>
+            )}
+            {leaderboardStatus === "ready" && leaderboard.length === 0 && (
+              <p className="text-xs leading-relaxed text-zinc-500">Be the first player on the board.</p>
+            )}
+            {leaderboard.map((entry, index) => (
+              <div key={`${entry.player_name}-${entry.score}-${entry.played_at}`} className="flex items-center gap-2 text-xs font-mono">
+                <span className="w-4 text-zinc-500">{index + 1}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{entry.player_name}</span>
+                  <span className="block text-[10px] text-zinc-500">
+                    {new Intl.DateTimeFormat(undefined, { day: "2-digit", month: "short" }).format(new Date(entry.played_at))}
+                  </span>
+                </span>
+                <span className="text-emerald-500">{entry.score}</span>
+              </div>
+            ))}
+          </div>
+          <p className="mt-4 border-t border-zinc-500/15 pt-3 text-[10px] leading-relaxed text-zinc-500">
+            Highest score per player · live online
+          </p>
+        </aside>
       </div>
     </div>
   );

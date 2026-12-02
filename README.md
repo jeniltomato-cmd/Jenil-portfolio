@@ -36,3 +36,16 @@ The easiest way to deploy your Next.js app is to use the [Vercel Platform](https
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
 # jenilPortfolio
 # Jenil-portfolio
+
+## Sentinel Dodge online leaderboard
+
+The game uses a server-side Supabase route so the browser never receives the
+service-role key.
+
+1. Create a Supabase project and run [supabase/sentinel_leaderboard.sql](./supabase/sentinel_leaderboard.sql) in its SQL Editor.
+2. Copy `.env.example` to `.env.local`.
+3. Add the project URL and **Secret key** from Supabase Project Settings → API.
+4. In Vercel, add the same two environment variables and redeploy.
+
+The game asks for a player name before each run, saves the score at game over,
+and displays the top five distinct players by high score.
