@@ -18,10 +18,19 @@ function getSupabaseConfig() {
 }
 
 function supabaseHeaders(secretKey: string) {
-  return {
+  const headers: Record<string, string> = {
     apikey: secretKey,
+    Accept: "application/json",
     "Content-Type": "application/json",
   };
+
+  // Legacy service-role keys are JWTs and can be sent as bearer tokens. New
+  // sb_secret_* keys must only be passed through the apikey header.
+  if (!secretKey.startsWith("sb_")) {
+    headers.Authorization = `Bearer ${secretKey}`;
+  }
+
+  return headers;
 }
 
 function cleanPlayerName(value: unknown): string | null {
@@ -36,6 +45,21 @@ function leaderboardUnavailable() {
     { error: "Leaderboard is not configured yet." },
     { status: 503 }
   );
+}
+
+async function logSupabaseError(operation: string, response: Response) {
+  const detail = await response.text();
+  console.error(`Supabase ${operation} failed (${response.status}):`, detail);
+}
+
+function scoreWriteError(status: number) {
+  if (status === 401 || status === 403) {
+    return "Supabase rejected the score write. Check the server secret key.";
+  }
+  if (status === 404) {
+    return "The sentinel_scores table is not available in Supabase.";
+  }
+  return "Could not save score.";
 }
 
 export async function GET() {
@@ -58,6 +82,7 @@ export async function GET() {
     );
 
     if (!response.ok) {
+      await logSupabaseError("leaderboard read", response);
       return NextResponse.json(
         { error: "Could not load leaderboard." },
         { status: response.status }
@@ -103,8 +128,9 @@ export async function POST(request: Request) {
     });
 
     if (!response.ok) {
+      await logSupabaseError("score write", response);
       return NextResponse.json(
-        { error: "Could not save score." },
+        { error: scoreWriteError(response.status) },
         { status: response.status }
       );
     }

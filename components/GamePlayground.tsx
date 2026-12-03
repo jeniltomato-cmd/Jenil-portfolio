@@ -535,6 +535,10 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
   const [leaderboardStatus, setLeaderboardStatus] = useState<
     "loading" | "ready" | "offline"
   >("loading");
+  const [scoreSaveStatus, setScoreSaveStatus] = useState<
+    "idle" | "saving" | "saved" | "error"
+  >("idle");
+  const [scoreSaveError, setScoreSaveError] = useState("");
   const [bestScore, setBestScore] = useState(() => {
     if (typeof window === "undefined") return 0;
     try {
@@ -575,23 +579,37 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
 
   const submitScore = useCallback(
     async (playerName: string, score: number) => {
+      setScoreSaveStatus("saving");
+      setScoreSaveError("");
       try {
         const response = await fetch("/api/sentinel-leaderboard", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ playerName, score }),
         });
-        if (!response.ok) throw new Error("Could not save score");
+        const result = (await response.json().catch(() => null)) as
+          | { error?: string }
+          | null;
+        if (!response.ok) {
+          throw new Error(result?.error ?? "Could not save score.");
+        }
         await loadLeaderboard();
-      } catch {
-        setLeaderboardStatus("offline");
+        setScoreSaveStatus("saved");
+      } catch (error) {
+        setScoreSaveStatus("error");
+        setScoreSaveError(
+          error instanceof Error ? error.message : "Could not save score."
+        );
       }
     },
     [loadLeaderboard]
   );
 
   useEffect(() => {
-    void loadLeaderboard();
+    const loadTimer = window.setTimeout(() => {
+      void loadLeaderboard();
+    }, 0);
+    return () => window.clearTimeout(loadTimer);
   }, [loadLeaderboard]);
 
   const openNamePrompt = () => {
@@ -621,6 +639,8 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
       gameOver: false,
     };
     if (scoreDomRef.current) scoreDomRef.current.textContent = "0";
+    setScoreSaveStatus("idle");
+    setScoreSaveError("");
     setGameOver(false);
     setRunning(true);
   };
@@ -752,6 +772,7 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
               }
               return nextBest;
             });
+            break;
           }
         }
 
@@ -943,7 +964,20 @@ function SentinelDodge({ isDarkTheme }: { isDarkTheme: boolean }): JSX.Element {
               }`}
             >
               {gameOver && (
-                <div className="text-lg font-semibold">Final Score: {finalScore}</div>
+                <div className="space-y-1 text-center">
+                  <div className="text-lg font-semibold">Final Score: {finalScore}</div>
+                  {scoreSaveStatus === "saving" && (
+                    <p className="text-xs text-zinc-500">Saving score...</p>
+                  )}
+                  {scoreSaveStatus === "saved" && (
+                    <p className="text-xs text-emerald-500">Score saved to the online leaderboard.</p>
+                  )}
+                  {scoreSaveStatus === "error" && (
+                    <p className="max-w-xs text-xs leading-relaxed text-rose-500">
+                      Score save nahi hua: {scoreSaveError}
+                    </p>
+                  )}
+                </div>
               )}
               <button
                 onClick={openNamePrompt}
